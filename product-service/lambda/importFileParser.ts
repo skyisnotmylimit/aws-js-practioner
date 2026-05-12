@@ -1,11 +1,16 @@
-import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
+import { S3, SQS } from "aws-sdk";
 import csv from "csv-parser";
-import { Readable } from "stream";
 
-const s3Client = new S3Client({});
+const s3 = new S3();
+const sqs = new SQS();
+const queueUrl = process.env.CATALOG_ITEMS_QUEUE_URL;
 
 export const handler = async (event: any) => {
   try {
+    if (!queueUrl) {
+      throw new Error("CATALOG_ITEMS_QUEUE_URL is not configured");
+    }
+
     console.log("S3 event:", JSON.stringify(event));
 
     for (const record of event.Records) {
@@ -16,26 +21,34 @@ export const handler = async (event: any) => {
 
       console.log(`Processing file: ${key} from bucket: ${bucket}`);
 
-      const { Body } = await s3Client.send(
-        new GetObjectCommand({
+      const stream = s3
+        .getObject({
           Bucket: bucket,
           Key: key,
         })
-      );
-
-      const stream = Body as Readable;
+        .createReadStream();
 
       await new Promise<void>((resolve, reject) => {
+        const sendMessagePromises: Promise<unknown>[] = [];
+
         stream
           .pipe(csv())
           .on("data", (data: any) => {
-            console.log("Parsed record:", JSON.stringify(data));
+            sendMessagePromises.push(
+              sqs
+                .sendMessage({
+                  QueueUrl: queueUrl,
+                  MessageBody: JSON.stringify(data),
+                })
+                .promise()
+            );
           })
           .on("error", (error: any) => {
             console.error("Error parsing CSV:", error);
             reject(error);
           })
-          .on("end", () => {
+          .on("end", async () => {
+            await Promise.all(sendMessagePromises);
             console.log(`Finished parsing file: ${key}`);
             resolve();
           });

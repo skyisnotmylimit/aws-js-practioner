@@ -1,11 +1,18 @@
 import { Stack, type StackProps } from "aws-cdk-lib";
 import * as lambda from "aws-cdk-lib/aws-lambda";
+import * as lambdaNode from "aws-cdk-lib/aws-lambda-nodejs";
+import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
 import * as apigateway from "aws-cdk-lib/aws-apigateway";
 import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
+import * as sqs from "aws-cdk-lib/aws-sqs";
+import * as sns from "aws-cdk-lib/aws-sns";
+import * as subscriptions from "aws-cdk-lib/aws-sns-subscriptions";
 import * as path from "path";
 import { Construct } from "constructs";
 
 export class ProductServiceStack extends Stack {
+  public readonly catalogItemsQueue: sqs.Queue;
+
   constructor(scope: Construct, id: string, props?: StackProps) {
     super(scope, id, props);
 
@@ -20,6 +27,19 @@ export class ProductServiceStack extends Stack {
       this,
       "StockTable",
       "stock"
+    );
+
+    this.catalogItemsQueue = new sqs.Queue(this, "CatalogItemsQueue", {
+      queueName: "catalogItemsQueue",
+    });
+
+    const createProductTopic = new sns.Topic(this, "CreateProductTopic", {
+      topicName: "createProductTopic",
+    });
+
+    const emailSubscription = process.env.SNS_EMAIL ?? "example@example.com";
+    createProductTopic.addSubscription(
+      new subscriptions.EmailSubscription(emailSubscription)
     );
 
     const getProductsList = new lambda.Function(this, "GetProductsListFunction", {
@@ -55,6 +75,28 @@ export class ProductServiceStack extends Stack {
       },
     });
 
+    const catalogBatchProcess = new lambdaNode.NodejsFunction(
+      this,
+      "CatalogBatchProcessFunction",
+      {
+        runtime: lambda.Runtime.NODEJS_20_X,
+        entry: path.join(__dirname, "../lambda/catalogBatchProcess.ts"),
+        handler: "handler",
+        functionName: "catalogBatchProcess",
+        environment: {
+          PRODUCTS_TABLE: "products",
+          STOCK_TABLE: "stock",
+          CREATE_PRODUCT_TOPIC_ARN: createProductTopic.topicArn,
+        },
+      }
+    );
+
+    catalogBatchProcess.addEventSource(
+      new lambdaEventSources.SqsEventSource(this.catalogItemsQueue, {
+        batchSize: 5,
+      })
+    );
+
     // Grant read permissions
     productsTable.grantReadData(getProductsList);
     stockTable.grantReadData(getProductsList);
@@ -64,6 +106,11 @@ export class ProductServiceStack extends Stack {
 
     productsTable.grantWriteData(createProduct);
     stockTable.grantWriteData(createProduct);
+
+    productsTable.grantWriteData(catalogBatchProcess);
+    stockTable.grantWriteData(catalogBatchProcess);
+    this.catalogItemsQueue.grantConsumeMessages(catalogBatchProcess);
+    createProductTopic.grantPublish(catalogBatchProcess);
 
     const api = new apigateway.RestApi(this, "ProductServiceApi", {
       restApiName: "Product Service",
