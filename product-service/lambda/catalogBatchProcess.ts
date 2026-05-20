@@ -1,92 +1,62 @@
-import { DynamoDB, SNS } from "aws-sdk";
 import { SQSEvent } from "aws-lambda";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { DynamoDBDocumentClient, PutCommand } from "@aws-sdk/lib-dynamodb";
+import { SNSClient, PublishCommand } from "@aws-sdk/client-sns";
 import { randomUUID } from "crypto";
 
-const dynamoDB = new DynamoDB.DocumentClient();
-const sns = new SNS();
-
-const productsTable = process.env.PRODUCTS_TABLE;
-const stockTable = process.env.STOCK_TABLE;
-const createProductTopicArn = process.env.CREATE_PRODUCT_TOPIC_ARN;
-
-interface IncomingProduct {
-  title: string;
-  description?: string;
-  price: number | string;
-  count?: number | string;
-}
+const ddbClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const snsClient = new SNSClient({});
 
 export const handler = async (event: SQSEvent) => {
-  if (!productsTable || !stockTable) {
-    throw new Error("PRODUCTS_TABLE and STOCK_TABLE must be configured");
-  }
+  console.log("catalogBatchProcess event:", JSON.stringify(event));
 
-  const createdProducts: Array<{
-    id: string;
-    title: string;
-    price: number;
-    count: number;
-  }> = [];
+  const createdProducts: any[] = [];
 
   for (const record of event.Records) {
-    const parsedBody = JSON.parse(record.body) as IncomingProduct;
+    try {
+      const product = JSON.parse(record.body);
+      const { title, description, price, count } = product;
 
-    if (!parsedBody.title || parsedBody.price === undefined) {
-      console.warn("Skipping invalid record", record.body);
-      continue;
+      if (!title || price === undefined) {
+        console.error("Invalid product data, missing title or price:", product);
+        continue;
+      }
+
+      const id = randomUUID();
+
+      await ddbClient.send(
+        new PutCommand({
+          TableName: process.env.PRODUCTS_TABLE!,
+          Item: { id, title, description: description || "", price: Number(price) },
+        })
+      );
+
+      await ddbClient.send(
+        new PutCommand({
+          TableName: process.env.STOCK_TABLE!,
+          Item: { product_id: id, count: Number(count) || 0 },
+        })
+      );
+
+      const created = { id, title, description, price, count: count ?? 0 };
+      createdProducts.push(created);
+      console.log("Created product:", JSON.stringify(created));
+    } catch (error) {
+      console.error("Error processing record:", record.body, error);
     }
-
-    const id = randomUUID();
-    const price = Number(parsedBody.price);
-    const count = Number(parsedBody.count ?? 0);
-
-    await dynamoDB
-      .put({
-        TableName: productsTable,
-        Item: {
-          id,
-          title: parsedBody.title,
-          description: parsedBody.description ?? "",
-          price,
-        },
-      })
-      .promise();
-
-    await dynamoDB
-      .put({
-        TableName: stockTable,
-        Item: {
-          product_id: id,
-          count,
-        },
-      })
-      .promise();
-
-    createdProducts.push({ id, title: parsedBody.title, price, count });
   }
 
-  if (createProductTopicArn && createdProducts.length > 0) {
-    await sns
-      .publish({
-        TopicArn: createProductTopicArn,
-        Subject: "Products created from SQS batch",
-        Message: JSON.stringify(
-          {
-            createdCount: createdProducts.length,
-            products: createdProducts,
-          },
-          null,
-          2
-        ),
+  if (createdProducts.length > 0) {
+    await snsClient.send(
+      new PublishCommand({
+        TopicArn: process.env.SNS_TOPIC_ARN!,
+        Subject: "New products created",
+        Message: JSON.stringify({
+          message: `${createdProducts.length} product(s) created successfully`,
+          products: createdProducts,
+        }),
       })
-      .promise();
+    );
+    console.log("SNS notification sent for created products");
   }
-
-  return {
-    statusCode: 200,
-    body: JSON.stringify({
-      processed: event.Records.length,
-      created: createdProducts.length,
-    }),
-  };
 };

@@ -1,16 +1,13 @@
-import { S3, SQS } from "aws-sdk";
+import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
+import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import csv from "csv-parser";
+import { Readable } from "stream";
 
-const s3 = new S3();
-const sqs = new SQS();
-const queueUrl = process.env.CATALOG_ITEMS_QUEUE_URL;
+const s3Client = new S3Client({});
+const sqsClient = new SQSClient({});
 
 export const handler = async (event: any) => {
   try {
-    if (!queueUrl) {
-      throw new Error("CATALOG_ITEMS_QUEUE_URL is not configured");
-    }
-
     console.log("S3 event:", JSON.stringify(event));
 
     for (const record of event.Records) {
@@ -21,34 +18,31 @@ export const handler = async (event: any) => {
 
       console.log(`Processing file: ${key} from bucket: ${bucket}`);
 
-      const stream = s3
-        .getObject({
+      const { Body } = await s3Client.send(
+        new GetObjectCommand({
           Bucket: bucket,
           Key: key,
         })
-        .createReadStream();
+      );
+
+      const stream = Body as Readable;
 
       await new Promise<void>((resolve, reject) => {
-        const sendMessagePromises: Promise<unknown>[] = [];
-
         stream
           .pipe(csv())
-          .on("data", (data: any) => {
-            sendMessagePromises.push(
-              sqs
-                .sendMessage({
-                  QueueUrl: queueUrl,
-                  MessageBody: JSON.stringify(data),
-                })
-                .promise()
+          .on("data", async (data: any) => {
+            await sqsClient.send(
+              new SendMessageCommand({
+                QueueUrl: process.env.SQS_QUEUE_URL!,
+                MessageBody: JSON.stringify(data),
+              })
             );
           })
           .on("error", (error: any) => {
             console.error("Error parsing CSV:", error);
             reject(error);
           })
-          .on("end", async () => {
-            await Promise.all(sendMessagePromises);
+          .on("end", () => {
             console.log(`Finished parsing file: ${key}`);
             resolve();
           });

@@ -62,7 +62,7 @@ export class ImportServiceStack extends Stack {
         functionName: "importFileParser",
         environment: {
           BUCKET_NAME: importBucket.bucketName,
-          CATALOG_ITEMS_QUEUE_URL: props.catalogItemsQueue.queueUrl,
+          SQS_QUEUE_URL: props.catalogItemsQueue.queueUrl,
         },
       }
     );
@@ -70,6 +70,8 @@ export class ImportServiceStack extends Stack {
     // Grant S3 permissions to Lambda functions
     importBucket.grantReadWrite(importProductsFile);
     importBucket.grantReadWrite(importFileParser);
+
+    // Grant SQS send permissions to importFileParser
     props.catalogItemsQueue.grantSendMessages(importFileParser);
 
     // S3 event notification for uploaded/ prefix
