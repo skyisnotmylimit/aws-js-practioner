@@ -11,7 +11,7 @@
     "cdk:bootstrap": "cdk bootstrap",
     "cdk:synth": "cdk synth",
     "build:lambda": "tsc -p tsconfig.lambda.json",
-    "cdk:deploy": "npm run build:lambda && cdk deploy --all --require-approval never",
+    "cdk:deploy": "npm run build:lambda && cdk deploy --require-approval never",
     "cdk:destroy": "cdk destroy --force"
   },
   "devDependencies": {
